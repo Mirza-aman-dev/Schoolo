@@ -366,7 +366,7 @@ const TermResultsView = ({ studentId, schoolId }) => {
                         let theme = { border: 'border-emerald-900/50', bg: 'bg-emerald-500/10', text: 'text-emerald-400', progress: 'bg-emerald-500' };
                         if (pct < 50) theme = { border: 'border-rose-900/50', bg: 'bg-rose-500/10', text: 'text-rose-400', progress: 'bg-rose-500' };
                         else if (pct < 75) theme = { border: 'border-amber-900/50', bg: 'bg-amber-500/10', text: 'text-amber-400', progress: 'bg-amber-500' };
-
+// testing
                         return (
                             <motion.div
                                 key={term.id}
