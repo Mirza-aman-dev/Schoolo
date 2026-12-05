@@ -34,11 +34,12 @@ const isCurrentPeriod = (startStr, endStr) => {
     const [endH, endM] = endStr.split(':').map(Number);
     return currentMinutes >= (startH * 60 + startM) && currentMinutes < (endH * 60 + endM);
 };
-// Good morning, Teacher. Today is a scheduled off-day. No teaching periods are assigned. Enjoy your time off! Your Efficacy Score remains strong at 94%.
+
 // --- GROQ AI CONFIGURATION ---
 const GROQ_API_KEY = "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";
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
+// FIXED: Timezone-safe local date string generator
 const getLocalDateStr = (d = new Date()) => {
   const tzOffset = d.getTimezoneOffset() * 60000;
   return new Date(d.getTime() - tzOffset).toISOString().split('T')[0];
@@ -140,7 +141,8 @@ const TeacherDashboard = () => {
             let activeDayLong = daysLong[dayIndex];
             setCurrentDayStr(activeDayShort);
 
-            const todayDateStr = new Date().toISOString().split('T')[0];
+            // FIXED: Using timezone-safe local date string to prevent UTC date shifting
+            const todayDateStr = getLocalDateStr();
 
             // 1. CHECK IF TEACHER IS ON FULL DAY LEAVE TODAY
             // Secure by teacher_id directly
@@ -339,7 +341,9 @@ const TeacherDashboard = () => {
         e.preventDefault();
         if (!moduleText.trim()) return;
         setIsModuleSubmitting(true);
-        const todayDateStr = new Date().toISOString().split('T')[0];
+        
+        // FIXED: Timezone-safe local date string
+        const todayDateStr = getLocalDateStr();
 
         // Fetch without school_id lock, isolated securely via teacher_id
         const { data: existingLog } = await supabase.from('class_period_logs').select('id')

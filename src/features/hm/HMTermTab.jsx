@@ -14,6 +14,7 @@ const HMTermTab = () => {
   const [academicRecords, setAcademicRecords] = useState([]); 
   const [classSubjects, setClassSubjects] = useState([]);
   const [students, setStudents] = useState([]);
+  const [globalTerms, setGlobalTerms] = useState([]);
 
   const [isLoading, setIsLoading] = useState(true);
   
@@ -27,6 +28,7 @@ const HMTermTab = () => {
   const [selectedClasses, setSelectedClasses] = useState([]);
   const [classSearchQuery, setClassSearchQuery] = useState('');
   const [dynamicFields, setDynamicFields] = useState([{ id: Date.now(), name: '' }]);
+  const [exemptSubjects, setExemptSubjects] = useState([]);
 
   // Dropdown & Menu States
   const [isClassDropdownOpen, setIsClassDropdownOpen] = useState(false);
@@ -60,10 +62,11 @@ const HMTermTab = () => {
     const schoolId = currentUser.school_id;
 
     try {
-        const [termsRes, classesRes, studentsRes] = await Promise.all([
+        const [termsRes, classesRes, studentsRes, globalTermsRes] = await Promise.all([
             supabase.from('academic_terms').select('*').eq('school_id', schoolId).order('created_at', { ascending: false }),
             supabase.from('classes').select('id, class_name').eq('school_id', schoolId).order('class_name', { ascending: true }),
-            supabase.from('students').select('id, class_id').eq('school_id', schoolId)
+            supabase.from('students').select('id, class_id').eq('school_id', schoolId),
+            supabase.from('global_terms').select('*').eq('school_id', schoolId).order('created_at', { ascending: false })
         ]);
 
         const classesData = classesRes.data || [];
@@ -103,6 +106,7 @@ const HMTermTab = () => {
         setAcademicRecords(allRecords);
         setClassSubjects(classSubjectsData);
         setStudents(studentsRes.data || []);
+        setGlobalTerms(globalTermsRes.data || []);
     } catch (error) {
         console.error("Error fetching term data:", error);
     } finally {
@@ -154,6 +158,7 @@ const HMTermTab = () => {
       setTermName('');
       setSelectedClasses([]);
       setDynamicFields([{ id: Date.now(), name: '' }]);
+      setExemptSubjects([]);
       setIsModalOpen(true);
   };
 
@@ -162,6 +167,7 @@ const HMTermTab = () => {
       setTermName(term.term_name);
       setSelectedClasses(term.applicable_classes || []);
       setDynamicFields(term.evaluation_fields.map((f, i) => ({ id: Date.now() + i, name: f.name })));
+      setExemptSubjects(term.exempt_subjects || []);
       setIsModalOpen(true);
   };
 
@@ -207,7 +213,8 @@ const HMTermTab = () => {
           school_id: currentUser.school_id,
           term_name: termName,
           applicable_classes: selectedClasses,
-          evaluation_fields: dynamicFields.map(f => ({ name: f.name }))
+          evaluation_fields: dynamicFields.map(f => ({ name: f.name })),
+          exempt_subjects: exemptSubjects
       };
 
       if (editingTermId) {
@@ -423,14 +430,26 @@ const HMTermTab = () => {
                       </div>
                       <div className="space-y-1.5 pl-9">
                           <label className="text-[10px] text-neutral-500 uppercase tracking-widest font-bold">Term Name</label>
-                          <input 
-                              type="text" 
-                              required 
-                              placeholder="e.g., First Terminal Examination 2026"
-                              value={termName} 
-                              onChange={e => setTermName(e.target.value)} 
-                              className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-emerald-500 placeholder:text-neutral-700 transition-colors" 
-                          />
+                          {(() => {
+                              const availableGlobalTerms = globalTerms.filter(gt => !terms.some(t => t.term_name === gt.term_name));
+                              return (
+                                  <select 
+                                      required 
+                                      value={termName} 
+                                      onChange={e => setTermName(e.target.value)} 
+                                      className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-emerald-500 transition-colors appearance-none" 
+                                  >
+                                      <option value="" disabled>Select an available term...</option>
+                                      {editingTermId && <option value={termName}>{termName}</option>}
+                                      {availableGlobalTerms.map(gt => (
+                                          <option key={gt.id} value={gt.term_name}>{gt.term_name}</option>
+                                      ))}
+                                  </select>
+                              );
+                          })()}
+                          {globalTerms.length > 0 && globalTerms.filter(gt => !terms.some(t => t.term_name === gt.term_name)).length === 0 && !editingTermId && (
+                              <p className="text-xs text-rose-500 mt-2">No new terms available from Principal.</p>
+                          )}
                       </div>
                   </div>
 
@@ -511,10 +530,45 @@ const HMTermTab = () => {
                       </div>
                   </div>
 
-                  {/* Step 3: Dynamic Field Builder */}
+                  {/* Step 3: Subject Exemption */}
+                  {selectedClasses.length > 0 && (
+                      <div className="space-y-4 mb-8">
+                          <div className="flex items-center gap-3 border-b border-neutral-800 pb-2">
+                              <div className="w-6 h-6 rounded-full bg-neutral-900 border border-neutral-700 flex items-center justify-center text-[10px] font-bold text-white">3</div>
+                              <h4 className="text-xs font-bold text-white tracking-widest uppercase">Subject Entry Requirements</h4>
+                          </div>
+                          <div className="pl-9">
+                              <p className="text-[10px] text-neutral-500 mb-4 leading-relaxed">
+                                  Toggle off subjects that do not require academic entries (e.g., PET, Arts).
+                              </p>
+                              <div className="flex flex-wrap gap-2 p-4 bg-neutral-900/30 rounded-xl border border-neutral-800 border-dashed">
+                                  {Array.from(new Set(classSubjects.filter(cs => selectedClasses.includes(cs.class_id) && cs.subject_name).map(cs => cs.subject_name.trim()))).map(subjectName => {
+                                      const isExempt = exemptSubjects.includes(subjectName);
+                                      return (
+                                          <button
+                                              key={subjectName}
+                                              type="button"
+                                              onClick={() => setExemptSubjects(prev => isExempt ? prev.filter(s => s !== subjectName) : [...prev, subjectName])}
+                                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-bold border transition-colors ${
+                                                  isExempt 
+                                                      ? 'bg-neutral-950 border-neutral-800 text-neutral-500 hover:border-rose-900/50 hover:text-rose-400' 
+                                                      : 'bg-emerald-950/20 border-emerald-900/40 text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500/50'
+                                              }`}
+                                          >
+                                              {isExempt ? <FiX className="w-3 h-3 text-rose-500" /> : <FiCheckSquare className="w-3 h-3 text-emerald-500" />}
+                                              {subjectName}
+                                          </button>
+                                      );
+                                  })}
+                              </div>
+                          </div>
+                      </div>
+                  )}
+
+                  {/* Step 4: Dynamic Field Builder */}
                   <div className="space-y-4">
                       <div className="flex items-center gap-3 border-b border-neutral-800 pb-2">
-                          <span className="w-6 h-6 rounded-full bg-neutral-900 border border-neutral-700 text-xs font-bold text-white flex items-center justify-center">3</span>
+                          <span className="w-6 h-6 rounded-full bg-neutral-900 border border-neutral-700 text-xs font-bold text-white flex items-center justify-center">4</span>
                           <h3 className="text-sm font-medium text-white uppercase tracking-wider">Evaluation Metrics</h3>
                       </div>
                       

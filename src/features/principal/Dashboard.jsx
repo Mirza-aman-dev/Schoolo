@@ -85,12 +85,42 @@ const Dashboard = () => {
   const [criticalAlerts, setCriticalAlerts] = useState([]);
   const [currentAlertIndex, setCurrentAlertIndex] = useState(0);
 
+  const handleCreateTerm = async () => {
+    if (!newTermName.trim()) {
+      alert("Please enter a term name first.");
+      return;
+    }
+    setIsCreatingTerm(true);
+    try {
+      const { data, error } = await supabase.from('global_terms').insert([{
+        school_id: currentUser.school_id,
+        term_name: newTermName.trim()
+      }]).select();
+      
+      if (error) {
+        alert("Error: " + error.message);
+      } else if (data) {
+        setGlobalTerms([data[0], ...globalTerms]);
+        setNewTermName("");
+        alert("Global term created successfully.");
+      }
+    } catch (err) {
+      alert("Error: " + err.message);
+    }
+    setIsCreatingTerm(false);
+  };
+
   // --- GLOBAL PROMOTION ENGINE STATES ---
   const [isPromoteModalOpen, setIsPromoteModalOpen] = useState(false);
   const [promoteConfirmText, setPromoteConfirmText] = useState("");
   const [isPromoting, setIsPromoting] = useState(false);
   const [promotionLogs, setPromotionLogs] = useState([]);
   const terminalRef = useRef(null);
+
+  // --- ACADEMIC TERM MANAGEMENT STATES ---
+  const [globalTerms, setGlobalTerms] = useState([]);
+  const [newTermName, setNewTermName] = useState("");
+  const [isCreatingTerm, setIsCreatingTerm] = useState(false);
 
   useEffect(() => {
     if (currentUser?.school_id) {
@@ -124,6 +154,13 @@ const Dashboard = () => {
       const { count: studentCount } = await supabase.from('students')
           .select('*', { count: 'exact', head: true })
           .eq('school_id', schoolId);
+          
+      // 1.5 Fetch Global Terms
+      const { data: globalTermsData } = await supabase.from('global_terms')
+          .select('*')
+          .eq('school_id', schoolId)
+          .order('created_at', { ascending: false });
+      setGlobalTerms(globalTermsData || []);
       
       const { data: staffData } = await supabase.from('teachers')
           .select('*')
@@ -411,13 +448,61 @@ const Dashboard = () => {
     <motion.div variants={containerVariants} initial="hidden" animate="show" className="max-w-7xl mx-auto space-y-6 pb-12 font-sans relative">
       
       {/* 0. EXECUTIVE ACTION BAR */}
-      <motion.div variants={itemVariants} className="flex justify-end mb-4">
-          <button 
-              onClick={() => setIsPromoteModalOpen(true)}
-              className="bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border border-amber-500/50 px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-[0_0_15px_rgba(245,158,11,0.15)] hover:shadow-[0_0_20px_rgba(245,158,11,0.3)]"
-          >
-              <FiArrowUpCircle className="w-5 h-5" /> Execute Mass Year Promotion
-          </button>
+      <motion.div variants={itemVariants} className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+          {/* TERM MANAGEMENT */}
+          <div className="bg-[#0a0a0a] border border-indigo-900/50 rounded-xl p-5 shadow-[0_0_20px_rgba(79,70,229,0.1)]">
+              <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-3">
+                      <div className="p-2 bg-indigo-500/10 rounded-lg border border-indigo-500/20 shadow-[0_0_10px_rgba(79,70,229,0.2)]">
+                          <FiBriefcase className="text-indigo-400 w-5 h-5" />
+                      </div>
+                      <div>
+                          <h3 className="text-white font-medium">Academic Term Management</h3>
+                          <p className="text-xs text-neutral-400">Define global terms for headmasters</p>
+                      </div>
+                  </div>
+              </div>
+              
+              <div className="flex gap-2">
+                  <input 
+                      type="text" 
+                      value={newTermName} 
+                      onChange={(e) => setNewTermName(e.target.value)}
+                      placeholder="e.g. Term 1 (2026)" 
+                      className="flex-1 bg-black/50 border border-indigo-900/50 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500 transition-colors" 
+                  />
+                  <button 
+                      onClick={handleCreateTerm}
+                      disabled={isCreatingTerm}
+                      className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shadow-[0_0_10px_rgba(79,70,229,0.3)]"
+                  >
+                      {isCreatingTerm ? '...' : 'Create'}
+                  </button>
+              </div>
+
+              {globalTerms.length > 0 && (
+                  <div className="mt-4">
+                      <p className="text-xs text-indigo-300 font-medium mb-2">Available Global Terms</p>
+                      <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto custom-scrollbar">
+                          {globalTerms.map(term => (
+                              <div key={term.id} className="bg-indigo-500/10 border border-indigo-500/20 text-indigo-200 text-xs px-2.5 py-1.5 rounded-md flex items-center gap-1.5">
+                                  <FiCheckSquare className="text-indigo-400" /> {term.term_name}
+                              </div>
+                          ))}
+                      </div>
+                  </div>
+              )}
+          </div>
+
+          {/* SYSTEM OPERATIONS */}
+          <div className="flex justify-end items-start pt-2 pr-2">
+              <button 
+                  onClick={() => setIsPromoteModalOpen(true)}
+                  className="bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border border-amber-500/50 px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-[0_0_15px_rgba(245,158,11,0.15)] hover:shadow-[0_0_20px_rgba(245,158,11,0.3)]"
+              >
+                  <FiArrowUpCircle className="w-5 h-5" /> Execute Mass Year Promotion
+              </button>
+          </div>
       </motion.div>
 
       {/* --- MASS PROMOTION CONFIRMATION MODAL & TERMINAL --- */}

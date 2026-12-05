@@ -663,11 +663,28 @@ const TeacherClasses = () => {
                                  </div>
                               </div>
 
-                              {selectedTermId && (
-                                 <div className="space-y-3 pt-2">
-                                    <p className="text-[10px] text-indigo-400 uppercase tracking-widest font-bold flex items-center gap-2">
-                                        <FiCheckSquare /> Required Evaluation Fields
-                                    </p>
+                              {selectedTermId && (() => {
+                                  const selectedTerm = academicTerms.find(t => String(t.id) === String(selectedTermId));
+                                  const currentSubject = termEvalForm.subject ? termEvalForm.subject.trim() : '';
+                                  const isSubjectExempt = selectedTerm?.exempt_subjects?.includes(currentSubject);
+
+                                  if (isSubjectExempt) {
+                                      return (
+                                          <div className="mt-6 bg-rose-950/20 border border-rose-900/50 p-6 rounded-xl flex flex-col items-center justify-center text-center shadow-inner">
+                                              <FiAlertCircle className="w-10 h-10 text-rose-500 mb-3" />
+                                              <h4 className="text-rose-400 font-bold mb-2">Subject Exempted</h4>
+                                              <p className="text-xs text-neutral-400 max-w-sm leading-relaxed">
+                                                  The HeadMaster has configured this academic term to not require entry records for <strong className="text-white">{currentSubject}</strong>.
+                                              </p>
+                                          </div>
+                                      );
+                                  }
+
+                                  return (
+                                     <div className="space-y-3 pt-2">
+                                        <p className="text-[10px] text-indigo-400 uppercase tracking-widest font-bold flex items-center gap-2">
+                                            <FiCheckSquare /> Required Evaluation Fields
+                                        </p>
                                     <div className="space-y-3">
                                         {academicTerms.find(t => String(t.id) === String(selectedTermId))?.evaluation_fields.map((field, idx) => {
                                             const isEditing = !!termEvalForm.fields[idx]?.recordId;
@@ -714,7 +731,8 @@ const TeacherClasses = () => {
                                         </button>
                                     </div>
                                  </div>
-                              )}
+                                  );
+                              })()}
                             </form>
                           )}
                         </div>

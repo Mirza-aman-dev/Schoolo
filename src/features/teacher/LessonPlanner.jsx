@@ -1,388 +1,598 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
-import { FiBook, FiClock, FiCheckCircle, FiEdit3, FiUploadCloud, FiCpu, FiTrash2 } from 'react-icons/fi';
+import { FiCpu, FiCheckCircle, FiChevronRight, FiEdit3, FiSave, FiUploadCloud } from 'react-icons/fi';
 
-// Helper to get the Monday of the current week
-const getMonday = (d) => {
-    const date = new Date(d);
-    const day = date.getDay();
-    const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-    return new Date(date.setDate(diff)).toISOString().split('T')[0];
-};
+const GROQ_API_KEY = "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";
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
 const LessonPlanner = () => {
     const { currentUser } = useAuth();
-    const formRef = useRef(null); // Added ref to enforce HTML validation
-
     const [isLoading, setIsLoading] = useState(true);
-    const [taughtSubjects, setTaughtSubjects] = useState([]);
-    const [selectedSubjectId, setSelectedSubjectId] = useState(null);
-    const [lessonPlans, setLessonPlans] = useState([]);
+    
+    // Syllabus Hierarchy State
+    const [classes, setClasses] = useState([]);
+    const [selectedClass, setSelectedClass] = useState(null);
+    const [subjects, setSubjects] = useState([]);
+    const [selectedSubject, setSelectedSubject] = useState(null);
+    const [chapters, setChapters] = useState([]);
+    const [selectedChapter, setSelectedChapter] = useState(null);
+    const [topics, setTopics] = useState([]);
+    const [selectedTopic, setSelectedTopic] = useState(null);
 
-    // --- MODAL & CRUD STATE ---
-    const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
-    const [editingPlanId, setEditingPlanId] = useState(null);
-    const [isSubmitting, setIsSubmitting] = useState(false);
+    // Normalized Lesson Plan State
+    const [activePlan, setActivePlan] = useState(null);
+    const [activeResources, setActiveResources] = useState({});
+    const [activeAssessments, setActiveAssessments] = useState({});
+    const [activeHomework, setActiveHomework] = useState({});
+    const [activeReflections, setActiveReflections] = useState({});
+
+    const [students, setStudents] = useState([]);
     const [isGeneratingAI, setIsGeneratingAI] = useState(false);
-
-    const [planForm, setPlanForm] = useState({
-        week_start_date: getMonday(new Date()),
-        topic: '',
-        learning_outcomes: '',
-        e_learning_assets: ''
-    });
+    const [isSaving, setIsSaving] = useState(false);
+    const [isReflectionMode, setIsReflectionMode] = useState(false);
 
     useEffect(() => {
-        fetchBaseData();
+        if (currentUser?.id) {
+            fetchBaseData(currentUser);
+        }
     }, [currentUser]);
 
-    const fetchBaseData = async () => {
+    const fetchBaseData = async (user) => {
         setIsLoading(true);
-        const { data: subjects } = await supabase
+        const { data: assignments } = await supabase
             .from('class_subjects')
-            .select('id, subject_name, classes(class_name)')
-            .eq('subject_teacher_id', currentUser.id);
+            .select('id, subject_name, classes(id, class_name)')
+            .eq('subject_teacher_id', user.id);
 
-        if (subjects && subjects.length > 0) {
-            setTaughtSubjects(subjects);
-            setSelectedSubjectId(subjects[0].id);
+        if (assignments && assignments.length > 0) {
+            const uniqueClasses = [];
+            const classMap = new Map();
+            assignments.forEach(a => {
+                if (a.classes && !classMap.has(a.classes.id)) {
+                    classMap.set(a.classes.id, true);
+                    uniqueClasses.push({ id: a.classes.id, class_name: a.classes.class_name, assignments: [] });
+                }
+                const cls = uniqueClasses.find(c => c.id === a.classes.id);
+                if (cls) cls.assignments.push(a);
+            });
+            
+            uniqueClasses.sort((a, b) => a.class_name.localeCompare(b.class_name));
+            setClasses(uniqueClasses);
+            if (uniqueClasses.length > 0) handleSelectClass(uniqueClasses[0]);
         }
         setIsLoading(false);
     };
 
-    useEffect(() => {
-        if (selectedSubjectId) {
-            fetchPlansForSubject(selectedSubjectId);
-        }
-    }, [selectedSubjectId]);
+    const handleSelectClass = async (cls) => {
+        setSelectedClass(cls);
+        const subs = cls.assignments.map(a => a.subject_name);
+        const uniqueSubs = [...new Set(subs)];
+        setSubjects(uniqueSubs);
+        setSelectedSubject(null);
+        setChapters([]);
+        setSelectedChapter(null);
+        setTopics([]);
+        setSelectedTopic(null);
+        setActivePlan(null);
+        
+        const { data: stds } = await supabase.from('students').select('id, full_name, roll_number').eq('class_id', cls.id).order('roll_number');
+        setStudents(stds || []);
+    };
 
-    const fetchPlansForSubject = async (subjectId) => {
-        const { data } = await supabase
-            .from('lesson_plans')
+    const handleSelectSubject = async (sub) => {
+        setSelectedSubject(sub);
+        setSelectedChapter(null);
+        setTopics([]);
+        setSelectedTopic(null);
+        setActivePlan(null);
+        
+        const { data: syllabi } = await supabase.from('syllabi')
+            .select('id')
+            .eq('school_id', currentUser.school_id)
+            .eq('class_name', selectedClass.class_name)
+            .eq('subject_name', sub)
+            .limit(1);
+            
+        if (syllabi && syllabi.length > 0) {
+            const { data: chaps } = await supabase.from('chapters')
+                .select('*')
+                .eq('syllabus_id', syllabi[0].id)
+                .order('chapter_number', { ascending: true });
+            setChapters(chaps || []);
+        } else {
+            setChapters([]);
+        }
+    };
+
+    const handleSelectChapter = async (chap) => {
+        setSelectedChapter(chap);
+        setSelectedTopic(null);
+        setActivePlan(null);
+        
+        const { data: tops } = await supabase.from('topics')
             .select('*')
-            .eq('class_subject_id', subjectId)
-            .order('week_start_date', { ascending: false });
-
-        setLessonPlans(data || []);
+            .eq('chapter_id', chap.id)
+            .order('topic_number', { ascending: true });
+        setTopics(tops || []);
     };
 
-    // --- CRUD: OPEN MODAL (CREATE OR EDIT) ---
-    const openModalForCreate = () => {
-        setEditingPlanId(null);
-        setPlanForm({ week_start_date: getMonday(new Date()), topic: '', learning_outcomes: '', e_learning_assets: '' });
-        setIsPlanModalOpen(true);
-    };
-
-    const openModalForEdit = (plan) => {
-        setEditingPlanId(plan.id);
-        setPlanForm({
-            week_start_date: plan.week_start_date,
-            topic: plan.topic,
-            learning_outcomes: plan.learning_outcomes,
-            e_learning_assets: plan.e_learning_assets || ''
-        });
-        setIsPlanModalOpen(true);
-    };
-
-    const closeModal = () => {
-        setIsPlanModalOpen(false);
-        setEditingPlanId(null);
-        setPlanForm({ week_start_date: getMonday(new Date()), topic: '', learning_outcomes: '', e_learning_assets: '' });
-    };
-
-    // --- CRUD: STRICT FORM VALIDATION & UPSERT ---
-    const handleSaveAction = async (e, submitToHM = false) => {
-        e.preventDefault();
-
-        // STRICT VALIDATION: Check if required fields (Date, Topic, Outcomes) are filled
-        if (formRef.current && !formRef.current.reportValidity()) {
-            return; // Stops execution and highlights the empty required field
-        }
-
-        setIsSubmitting(true);
-
-        const status = submitToHM ? 'Submitted' : 'Draft';
-        const payload = {
-            school_id: currentUser.school_id,
-            class_subject_id: selectedSubjectId,
-            teacher_id: currentUser.id,
-            week_start_date: planForm.week_start_date,
-            topic: planForm.topic,
-            learning_outcomes: planForm.learning_outcomes,
-            e_learning_assets: planForm.e_learning_assets,
-            status: status
-        };
-
-        if (editingPlanId) {
-            // UPDATE EXISTING PLAN
-            const { data, error } = await supabase.from('lesson_plans').update(payload).eq('id', editingPlanId).select();
-            if (!error) {
-                setLessonPlans(prev => prev.map(p => p.id === editingPlanId ? data[0] : p));
-                closeModal();
-            } else {
-                alert("Error updating plan: " + error.message);
-            }
+    const handleSelectTopic = async (topic) => {
+        setSelectedTopic(topic);
+        setIsReflectionMode(false);
+        
+        const { data: plan } = await supabase.from('lesson_plans')
+            .select('*')
+            .eq('topic_id', topic.id)
+            .eq('teacher_id', currentUser.id)
+            .maybeSingle();
+            
+        if (plan) {
+            setActivePlan(plan);
+            const { data: res } = await supabase.from('lesson_plan_resources').select('*').eq('lesson_plan_id', plan.id).maybeSingle();
+            const { data: asm } = await supabase.from('lesson_plan_assessments').select('*').eq('lesson_plan_id', plan.id).maybeSingle();
+            const { data: hw } = await supabase.from('lesson_plan_homework').select('*').eq('lesson_plan_id', plan.id).maybeSingle();
+            const { data: ref } = await supabase.from('lesson_plan_reflections').select('*').eq('lesson_plan_id', plan.id).maybeSingle();
+            
+            setActiveResources(res || {});
+            setActiveAssessments(asm || {});
+            setActiveHomework(hw || {});
+            setActiveReflections(ref || {});
         } else {
-            // CREATE NEW PLAN
-            const { data, error } = await supabase.from('lesson_plans').insert([payload]).select();
-            if (!error) {
-                setLessonPlans([data[0], ...lessonPlans]);
-                closeModal();
-            } else {
-                alert("Error creating plan: " + error.message);
+            setActivePlan({
+                topic_id: topic.id,
+                school_id: currentUser.school_id,
+                teacher_id: currentUser.id,
+                class_name: selectedClass.class_name,
+                subject_name: selectedSubject,
+                status: 'Draft',
+                custom_learning_outcomes: ''
+            });
+            setActiveResources({});
+            setActiveAssessments({});
+            setActiveHomework({});
+            setActiveReflections({});
+        }
+    };
+
+    const getOfficialOutcomes = () => {
+        try {
+            if (selectedTopic?.official_learning_outcomes) {
+                if (typeof selectedTopic.official_learning_outcomes === 'string') {
+                    return JSON.parse(selectedTopic.official_learning_outcomes).join('\n• ');
+                }
+                if (Array.isArray(selectedTopic.official_learning_outcomes)) {
+                    return selectedTopic.official_learning_outcomes.join('\n• ');
+                }
             }
-        }
-        setIsSubmitting(false);
+        } catch (e) {}
+        return "No official outcomes set by curriculum.";
     };
 
-    // --- CRUD: SECURE DELETE ---
-    const handleDeletePlan = async (planId) => {
-        const isConfirmed = window.confirm("Are you sure you want to delete this lesson plan? This action cannot be undone.");
-        if (!isConfirmed) return;
-
-        const { error } = await supabase.from('lesson_plans').delete().eq('id', planId);
-
-        if (!error) {
-            setLessonPlans(prev => prev.filter(p => p.id !== planId));
-        } else {
-            alert("Failed to delete plan: " + error.message);
-        }
-    };
-
-    // --- AI GENERATION ---
-    const handleAIGenerate = () => {
-        if (!planForm.topic.trim()) {
-            alert("Please enter a Topic/Chapter first so the AI knows what to generate.");
-            return;
-        }
+    const generateAIPlan = async () => {
         setIsGeneratingAI(true);
-        setTimeout(() => {
-            setPlanForm(prev => ({
-                ...prev,
-                learning_outcomes: `By the end of this module, students will be able to:\n1. Understand the core principles of ${prev.topic}.\n2. Apply computational thinking to solve real-world STEM problems related to this topic.\n3. Complete the interactive e-learning simulation with a minimum 80% accuracy score.`
-            }));
-            setIsGeneratingAI(false);
-        }, 1500);
+        try {
+            const official = getOfficialOutcomes();
+            const prompt = `You are an expert ${selectedSubject} teacher for ${selectedClass.class_name}. Create a professional lesson plan for the topic "${selectedTopic.topic_name}".
+            The curriculum mandates these official outcomes:
+            • ${official}
+            
+            Return the response STRICTLY as a JSON object with NO markdown formatting, containing these keys:
+            {
+                "teaching_resources": "Required tech/materials",
+                "teacher_preparation": "What to do before class",
+                "methodology": "Pedagogical strategy",
+                "introduction_activity": "5 min hook",
+                "teacher_activity": "Direct instruction details",
+                "student_activity": "Hands-on work",
+                "critical_thinking_questions": "2-3 deep questions",
+                "assessment_strategy": "How to check understanding",
+                "exit_ticket": "End of class check",
+                "differentiated_instruction": "Support for slow/advanced learners",
+                "homework_text": "Assignment",
+                "extension_activity": "Extra activity"
+            }`;
+
+            const res = await fetch(GROQ_URL, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${GROQ_API_KEY}`
+                },
+                body: JSON.stringify({
+                    model: "llama-3.3-70b-versatile",
+                    messages: [{ role: "user", content: prompt }],
+                    temperature: 0.3,
+                    response_format: { type: "json_object" }
+                })
+            });
+
+            const jsonRes = await res.json();
+            const content = JSON.parse(jsonRes.choices[0].message.content);
+            
+            setActiveResources({
+                teaching_resources: content.teaching_resources,
+                teacher_preparation: content.teacher_preparation,
+                methodology: content.methodology,
+                introduction_activity: content.introduction_activity,
+                teacher_activity: content.teacher_activity,
+                student_activity: content.student_activity
+            });
+            setActiveAssessments({
+                critical_thinking_questions: content.critical_thinking_questions,
+                assessment_strategy: content.assessment_strategy,
+                exit_ticket: content.exit_ticket,
+                differentiated_instruction: content.differentiated_instruction
+            });
+            setActiveHomework({
+                homework_text: content.homework_text,
+                extension_activity: content.extension_activity
+            });
+            
+            setActivePlan(prev => ({ ...prev, status: 'AI Generated' }));
+            
+        } catch (error) {
+            alert("Failed to generate lesson plan. Please try again.");
+            console.error(error);
+        }
+        setIsGeneratingAI(false);
     };
 
-    // --- SUBMIT DRAFT TO HM DIRECTLY FROM TIMELINE ---
-    const handleSubmitToHM = async (planId) => {
-        const { error } = await supabase.from('lesson_plans').update({ status: 'Submitted' }).eq('id', planId);
-        if (!error) {
-            setLessonPlans(prev => prev.map(p => p.id === planId ? { ...p, status: 'Submitted' } : p));
+    const handleTextChange = () => {
+        if (['AI Generated', 'Draft', 'Rejected'].includes(activePlan?.status)) {
+            setActivePlan(prev => ({ ...prev, status: 'Teacher Edited' }));
         }
     };
 
-    if (isLoading) return <div className="p-12 text-center text-neutral-500 animate-pulse">Loading Planner Engine...</div>;
-    if (taughtSubjects.length === 0) return <div className="p-12 text-center text-neutral-500">You are not mapped to any subjects yet.</div>;
+    const saveNormalizedData = async (planId) => {
+        const upsertTable = async (table, dataObj) => {
+            const { data: existing } = await supabase.from(table).select('id').eq('lesson_plan_id', planId).maybeSingle();
+            if (existing) {
+                await supabase.from(table).update(dataObj).eq('id', existing.id);
+            } else {
+                await supabase.from(table).insert([{ ...dataObj, lesson_plan_id: planId }]);
+            }
+        };
+        await upsertTable('lesson_plan_resources', activeResources);
+        await upsertTable('lesson_plan_assessments', activeAssessments);
+        await upsertTable('lesson_plan_homework', activeHomework);
+    };
+
+    const handleSave = async (newStatus = null) => {
+        setIsSaving(true);
+        let currentStatus = newStatus || activePlan.status;
+        
+        const planPayload = { 
+            topic_id: activePlan.topic_id,
+            school_id: activePlan.school_id,
+            teacher_id: activePlan.teacher_id,
+            class_name: activePlan.class_name,
+            subject_name: activePlan.subject_name,
+            custom_learning_outcomes: activePlan.custom_learning_outcomes,
+            status: currentStatus
+        };
+        
+        let planId = activePlan.id;
+        if (planId) {
+            const { data } = await supabase.from('lesson_plans').update(planPayload).eq('id', planId).select();
+            if (data) setActivePlan(data[0]);
+        } else {
+            const { data } = await supabase.from('lesson_plans').insert([planPayload]).select();
+            if (data) {
+                planId = data[0].id;
+                setActivePlan(data[0]);
+            }
+        }
+        
+        if (planId) {
+            await saveNormalizedData(planId);
+            if (newStatus === 'Submitted') alert("Lesson plan submitted for HOD approval.");
+        }
+        setIsSaving(false);
+    };
+
+    const handleSaveReflection = async () => {
+        setIsSaving(true);
+        const refPayload = { ...activeReflections, lesson_plan_id: activePlan.id };
+        const { data: existing } = await supabase.from('lesson_plan_reflections').select('id').eq('lesson_plan_id', activePlan.id).maybeSingle();
+        if (existing) {
+            await supabase.from('lesson_plan_reflections').update(refPayload).eq('id', existing.id);
+        } else {
+            await supabase.from('lesson_plan_reflections').insert([refPayload]);
+        }
+
+        const { data } = await supabase.from('lesson_plans').update({ status: 'Reflection Added' }).eq('id', activePlan.id).select();
+        if (data) setActivePlan(data[0]);
+        
+        await supabase.from('topics').update({ is_completed: true }).eq('id', selectedTopic.id);
+        handleSelectChapter(selectedChapter); // Refresh topics
+        setIsReflectionMode(false);
+        setIsSaving(false);
+        alert("Reflection saved. Lesson marked as completed.");
+    };
+
+    const toggleStudent = (studentName) => {
+        let current = activeReflections.students_struggled ? activeReflections.students_struggled.split(', ').filter(Boolean) : [];
+        if (current.includes(studentName)) {
+            current = current.filter(n => n !== studentName);
+        } else {
+            current.push(studentName);
+        }
+        setActiveReflections({...activeReflections, students_struggled: current.join(', ')});
+        handleTextChange();
+    };
+
+    const renderField = (label, value, onChange, multiline = true, forceEditable = false) => {
+        const isReadOnly = !forceEditable && activePlan && !['Draft', 'AI Generated', 'Teacher Edited', 'Rejected'].includes(activePlan.status);
+        return (
+        <div className={`bg-neutral-900/50 border border-neutral-800 rounded-xl p-4 flex flex-col gap-2 ${isReadOnly ? 'opacity-60 cursor-not-allowed' : ''}`}>
+            <label className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">{label}</label>
+            {multiline ? (
+                <textarea 
+                    value={value || ''}
+                    onChange={(e) => { onChange(e.target.value); handleTextChange(); }}
+                    placeholder={`Enter ${label.toLowerCase()}...`}
+                    className="bg-transparent text-white text-sm focus:outline-none w-full min-h-[80px] resize-y custom-scrollbar disabled:cursor-not-allowed disabled:text-neutral-500"
+                    disabled={isReadOnly}
+                />
+            ) : (
+                <input 
+                    type="text"
+                    value={value || ''}
+                    onChange={(e) => { onChange(e.target.value); handleTextChange(); }}
+                    placeholder={`Enter ${label.toLowerCase()}...`}
+                    className="bg-transparent text-white text-sm focus:outline-none w-full disabled:cursor-not-allowed disabled:text-neutral-500"
+                    disabled={isReadOnly}
+                />
+            )}
+        </div>
+        );
+    };
+
+    if (isLoading) return <div className="p-12 text-center text-neutral-500 animate-pulse font-mono">Loading Pedagogical Engine...</div>;
 
     return (
-        <div className="max-w-6xl mx-auto space-y-6 pb-12 relative">
+        <div className="max-w-7xl mx-auto space-y-6 pb-24 relative font-sans">
+            
+            <div className="flex flex-col gap-1 mb-8">
+                <h2 className="text-3xl font-bold text-white tracking-tight">Enterprise Lesson Planner</h2>
+                <p className="text-sm text-neutral-400">Syllabus-driven Pedagogical Engine</p>
+            </div>
 
-            {/* HEADER & SUBJECT SELECTOR */}
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-end mb-8 gap-4 bg-[#0a0a0a] p-6 rounded-2xl border border-neutral-800 shadow-2xl">
-                <div>
-                    <h2 className="text-2xl font-light text-white mb-2">Smart Lesson Planner</h2>
-                    <p className="text-sm text-neutral-500">Draft your weekly STEM modules, align objectives via AI, and submit for HM approval.</p>
-                </div>
-
-                <div className="w-full md:w-auto flex flex-col md:flex-row gap-4 items-center">
-                    <div className="flex flex-col space-y-1 w-full md:w-64">
-                        <label className="text-[10px] font-medium text-neutral-400 uppercase tracking-wider">Select Class & Subject</label>
-                        <select
-                            value={selectedSubjectId}
-                            onChange={(e) => setSelectedSubjectId(e.target.value)}
-                            className="bg-neutral-900 border border-neutral-700 text-white text-sm rounded-lg px-3 py-2.5 focus:outline-none focus:border-cyan-500"
-                        >
-                            {taughtSubjects.map(sub => (
-                                <option key={sub.id} value={sub.id}>Class {sub.classes.class_name} • {sub.subject_name}</option>
+            <div className="bg-[#0a0a0a] border border-neutral-800 rounded-2xl p-6 shadow-2xl">
+                <div className="flex flex-col gap-6">
+                    <div>
+                        <p className="text-xs font-semibold text-neutral-500 uppercase tracking-wider mb-3">1. Select Class</p>
+                        <div className="flex gap-3 overflow-x-auto custom-scrollbar pb-2">
+                            {classes.map(c => (
+                                <button 
+                                    key={c.id} 
+                                    onClick={() => handleSelectClass(c)}
+                                    className={`px-5 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-all ${selectedClass?.id === c.id ? 'bg-indigo-600/20 text-indigo-400 border border-indigo-500/50' : 'bg-neutral-900 text-neutral-400 border border-neutral-800 hover:border-neutral-700'}`}
+                                >
+                                    {c.class_name}
+                                </button>
                             ))}
-                        </select>
+                        </div>
                     </div>
-
-                    <button
-                        onClick={openModalForCreate}
-                        className="bg-cyan-600 hover:bg-cyan-500 text-white px-6 py-2.5 rounded-lg text-sm font-medium transition-all shadow-[0_0_15px_rgba(6,182,212,0.3)] w-full md:w-auto h-fit flex items-center gap-2"
-                    >
-                        <FiEdit3 className="w-4 h-4" /> Draft New Plan
-                    </button>
+                    {selectedClass && (
+                        <div>
+                            <p className="text-xs font-semibold text-neutral-500 uppercase tracking-wider mb-3">2. Select Subject</p>
+                            <div className="flex gap-3 overflow-x-auto custom-scrollbar pb-2">
+                                {subjects.map(s => (
+                                    <button 
+                                        key={s} 
+                                        onClick={() => handleSelectSubject(s)}
+                                        className={`px-5 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-all ${selectedSubject === s ? 'bg-sky-500/20 text-sky-400 border border-sky-500/50' : 'bg-neutral-900 text-neutral-400 border border-neutral-800 hover:border-neutral-700'}`}
+                                    >
+                                        {s}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                    {selectedSubject && (
+                        <div>
+                            <p className="text-xs font-semibold text-neutral-500 uppercase tracking-wider mb-3">3. Select Chapter</p>
+                            <div className="flex gap-3 overflow-x-auto custom-scrollbar pb-2">
+                                {chapters.length === 0 ? <span className="text-neutral-500 text-sm italic">No syllabus found for this subject.</span> : chapters.map(ch => (
+                                    <button 
+                                        key={ch.id} 
+                                        onClick={() => handleSelectChapter(ch)}
+                                        className={`px-5 py-2 rounded-full text-sm font-medium whitespace-nowrap transition-all ${selectedChapter?.id === ch.id ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/50' : 'bg-neutral-900 text-neutral-400 border border-neutral-800 hover:border-neutral-700'}`}
+                                    >
+                                        Ch {ch.chapter_number}: {ch.chapter_name}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                 </div>
             </div>
 
-            {/* --- CREATE / EDIT PLAN MODAL --- */}
-            <AnimatePresence>
-                {isPlanModalOpen && (
-                    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto py-10">
-                        <motion.div initial={{ y: 20, scale: 0.95 }} animate={{ y: 0, scale: 1 }} exit={{ y: 20, scale: 0.95 }} className="bg-[#0a0a0a] border border-neutral-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden my-auto">
-                            <div className="px-6 py-4 border-b border-neutral-800 flex justify-between items-center bg-cyan-950/20">
-                                <h2 className="text-lg font-medium text-cyan-400 flex items-center gap-2">
-                                    <FiBook className="w-5 h-5" /> {editingPlanId ? 'Edit Module Blueprint' : 'New Module Blueprint'}
-                                </h2>
-                                <button onClick={closeModal} className="text-neutral-500 hover:text-white"><svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg></button>
-                            </div>
-
-                            {/* Added ref to the form to capture native HTML5 Validation */}
-                            <form ref={formRef} className="p-6 space-y-6">
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div className="space-y-1">
-                                        <label className="text-[10px] font-medium text-neutral-400 uppercase tracking-wider">Week Starting (Monday)</label>
-                                        <input type="date" required value={planForm.week_start_date} onChange={e => setPlanForm({ ...planForm, week_start_date: e.target.value })} className="w-full bg-neutral-900/50 border border-neutral-800 rounded-lg px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500 [color-scheme:dark]" />
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                {selectedChapter && (
+                    <motion.div initial={{opacity:0, x:-20}} animate={{opacity:1, x:0}} className="lg:col-span-4 bg-[#0a0a0a] border border-neutral-800 rounded-2xl p-6 shadow-2xl h-fit">
+                        <h3 className="text-lg font-semibold text-white mb-4 flex items-center justify-between">
+                            <span>Topics</span>
+                            <span className="text-xs font-normal text-emerald-400 bg-emerald-400/10 px-2 py-1 rounded-full">{topics.filter(t => t.is_completed).length} / {topics.length} Done</span>
+                        </h3>
+                        <div className="flex flex-col gap-3">
+                            {topics.map(t => (
+                                <button 
+                                    key={t.id} 
+                                    onClick={() => handleSelectTopic(t)}
+                                    className={`w-full text-left p-4 rounded-xl border transition-all flex items-center justify-between group ${selectedTopic?.id === t.id ? 'bg-neutral-800/50 border-neutral-600' : 'bg-neutral-900/30 border-neutral-800 hover:border-neutral-700'}`}
+                                >
+                                    <div className="flex items-center gap-3">
+                                        <div className={`w-2 h-2 rounded-full ${t.is_completed ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]' : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]'}`}></div>
+                                        <div>
+                                            <p className="text-xs text-neutral-500 font-medium mb-1">Topic {t.topic_number}</p>
+                                            <p className={`text-sm ${selectedTopic?.id === t.id ? 'text-white' : 'text-neutral-300'}`}>{t.topic_name}</p>
+                                        </div>
                                     </div>
-                                    <div className="space-y-1">
-                                        <label className="text-[10px] font-medium text-neutral-400 uppercase tracking-wider">Topic / Chapter *</label>
-                                        <input type="text" required value={planForm.topic} onChange={e => setPlanForm({ ...planForm, topic: e.target.value })} placeholder="e.g. Advanced Robotics" className="w-full bg-neutral-900/50 border border-neutral-800 rounded-lg px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500" />
-                                    </div>
-                                </div>
-
-                                <div className="space-y-2 relative">
-                                    <div className="flex justify-between items-end">
-                                        <label className="text-[10px] font-medium text-neutral-400 uppercase tracking-wider">Learning Outcomes *</label>
-                                        <button
-                                            type="button"
-                                            onClick={handleAIGenerate}
-                                            disabled={isGeneratingAI}
-                                            className="text-[10px] bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white px-3 py-1 rounded flex items-center gap-1.5 shadow-[0_0_10px_rgba(139,92,246,0.3)] disabled:opacity-50"
-                                        >
-                                            {isGeneratingAI ? <span className="animate-pulse">Generating...</span> : <><FiCpu /> Auto-Write via Groq AI</>}
-                                        </button>
-                                    </div>
-                                    <textarea required value={planForm.learning_outcomes} onChange={e => setPlanForm({ ...planForm, learning_outcomes: e.target.value })} placeholder="Describe what the students will achieve..." rows="4" className="w-full bg-neutral-900/50 border border-neutral-800 rounded-lg px-4 py-3 text-sm text-white focus:outline-none focus:border-cyan-500 resize-none"></textarea>
-                                </div>
-
-                                <div className="space-y-1">
-                                    <label className="text-[10px] font-medium text-neutral-400 uppercase tracking-wider">E-Learning Asset Links <span className="text-neutral-600 lowercase tracking-normal">(Optional)</span></label>
-                                    <input type="text" value={planForm.e_learning_assets} onChange={e => setPlanForm({ ...planForm, e_learning_assets: e.target.value })} placeholder="Paste Simulator links or PDF URLs..." className="w-full bg-neutral-900/50 border border-neutral-800 rounded-lg px-4 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500 font-mono" />
-                                </div>
-
-                                <div className="pt-4 flex justify-between items-center border-t border-neutral-800">
-                                    <span className="text-[10px] text-neutral-500 hidden sm:block">Drafts can be edited later.</span>
-                                    <div className="flex gap-3 w-full sm:w-auto">
-                                        <button type="button" onClick={(e) => handleSaveAction(e, false)} disabled={isSubmitting} className="flex-1 sm:flex-none bg-neutral-800 hover:bg-neutral-700 text-white px-6 py-2.5 rounded-md text-sm font-medium transition-colors border border-neutral-700 disabled:opacity-50">
-                                            Save as Draft
-                                        </button>
-                                        <button type="button" onClick={(e) => handleSaveAction(e, true)} disabled={isSubmitting} className="flex-1 sm:flex-none bg-cyan-600 hover:bg-cyan-500 text-white px-6 py-2.5 rounded-md text-sm font-medium transition-colors shadow-[0_0_15px_rgba(6,182,212,0.3)] disabled:opacity-50 flex justify-center items-center gap-2">
-                                            <FiUploadCloud /> {editingPlanId ? 'Update & Submit' : 'Submit to HM'}
-                                        </button>
-                                    </div>
-                                </div>
-                            </form>
-                        </motion.div>
+                                    <FiChevronRight className={`text-neutral-500 transition-transform ${selectedTopic?.id === t.id ? 'translate-x-1 text-white' : 'group-hover:translate-x-1'}`} />
+                                </button>
+                            ))}
+                        </div>
                     </motion.div>
                 )}
-            </AnimatePresence>
 
-            {/* --- LESSON PLAN TIMELINE --- */}
-            <div className="space-y-4">
-                {lessonPlans.length === 0 ? (
-                    <div className="bg-neutral-900/30 border border-dashed border-neutral-700 rounded-2xl p-16 text-center flex flex-col items-center">
-                        <FiBook className="w-10 h-10 text-neutral-600 mb-4" />
-                        <h3 className="text-lg font-medium text-white mb-1">No Lesson Plans Yet</h3>
-                        <p className="text-sm text-neutral-500">Draft your first module blueprint for this subject to build your syllabus timeline.</p>
-                    </div>
-                ) : (
-                    lessonPlans.map(plan => {
-                        let statusColor = 'text-neutral-400 bg-neutral-500/10 border-neutral-500/20';
-                        if (plan.status === 'Submitted') statusColor = 'text-blue-400 bg-blue-500/10 border-blue-500/20';
-                        if (plan.status === 'Approved') statusColor = 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20';
-                        if (plan.status === 'Needs Revision') statusColor = 'text-rose-400 bg-rose-500/10 border-rose-500/20';
+                {selectedTopic && activePlan && (
+                    <motion.div initial={{opacity:0, y:20}} animate={{opacity:1, y:0}} className="lg:col-span-8 bg-[#0a0a0a] border border-neutral-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+                        
+                        <div className="p-6 md:p-8 border-b border-neutral-800 bg-gradient-to-br from-neutral-900 to-black relative">
+                            <div className="flex justify-between items-start z-10 relative">
+                                <div>
+                                    <h2 className="text-2xl font-bold text-white mb-2">{selectedTopic.topic_name}</h2>
+                                    <p className="text-sm text-sky-400">Ch {selectedChapter.chapter_number} • {selectedSubject}</p>
+                                </div>
+                                <div className={`px-3 py-1.5 rounded-lg border text-xs font-bold uppercase tracking-widest
+                                    ${['Approved','Completed','Reflection Added'].includes(activePlan.status) ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' : 
+                                      activePlan.status === 'Submitted' ? 'bg-sky-500/10 border-sky-500/30 text-sky-400' : 
+                                      activePlan.status === 'Rejected' ? 'bg-rose-500/10 border-rose-500/30 text-rose-400' : 
+                                      'bg-neutral-800 border-neutral-700 text-neutral-300'}`}
+                                >
+                                    {activePlan.status}
+                                </div>
+                            </div>
+                        </div>
 
-                        return (
-                            <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} key={plan.id} className="bg-[#0a0a0a] border border-neutral-800 rounded-xl p-6 relative overflow-hidden group">
-                                <div className={`absolute left-0 top-0 bottom-0 w-1 ${plan.status === 'Draft' ? 'bg-neutral-700' :
-                                        plan.status === 'Submitted' ? 'bg-blue-500' :
-                                            plan.status === 'Approved' ? 'bg-emerald-500' : 'bg-rose-500'
-                                    }`}></div>
-
-                                <div className="flex flex-col md:flex-row justify-between items-start gap-6">
-
-                                    {/* Left Data */}
-                                    <div className="flex-1 space-y-3 w-full">
-                                        <div className="flex items-center gap-3">
-                                            <span className="text-sm font-mono text-cyan-400 bg-cyan-950/30 px-2.5 py-1 rounded border border-cyan-900/50 flex items-center gap-1.5">
-                                                <FiClock className="w-3 h-3" /> Week of {plan.week_start_date}
-                                            </span>
-                                            <span className={`text-[10px] uppercase tracking-wider font-semibold px-2 py-0.5 rounded border ${statusColor}`}>
-                                                {plan.status}
-                                            </span>
+                        <div className="p-6 md:p-8">
+                            {isReflectionMode ? (
+                                <div className="space-y-6">
+                                    <div className="flex items-center gap-3 mb-8 border-b border-emerald-900/30 pb-4">
+                                        <FiCheckCircle className="text-emerald-500 w-6 h-6" />
+                                        <h3 className="text-xl font-semibold text-emerald-400">Post-Class Reflection</h3>
+                                    </div>
+                                    
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                        {renderField("Time Taken (mins)", activeReflections.time_taken_mins, (v) => setActiveReflections({...activeReflections, time_taken_mins: v}), false, true)}
+                                        {renderField("Were Objectives Achieved? (Yes/No)", activeReflections.objectives_achieved, (v) => setActiveReflections({...activeReflections, objectives_achieved: v}), false, true)}
+                                    </div>
+                                    
+                                    <div className="bg-neutral-900/50 border border-neutral-800 rounded-xl p-4 flex flex-col gap-3">
+                                        <label className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">Students Who Struggled</label>
+                                        <div className="flex flex-wrap gap-2">
+                                            {students.length === 0 ? (
+                                                <span className="text-neutral-500 text-sm italic">No students mapped to this class.</span>
+                                            ) : (
+                                                students.map(std => {
+                                                    const isSelected = activeReflections.students_struggled?.includes(std.full_name);
+                                                    return (
+                                                        <button
+                                                            key={std.id}
+                                                            onClick={() => toggleStudent(std.full_name)}
+                                                            className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-sm transition-all
+                                                                ${isSelected 
+                                                                    ? 'bg-emerald-600 border-emerald-500 text-white' 
+                                                                    : 'bg-neutral-900/50 border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-300'
+                                                                }`}
+                                                        >
+                                                            <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${isSelected ? 'bg-white text-emerald-600' : 'bg-neutral-800 text-neutral-300'}`}>
+                                                                {std.full_name.charAt(0)}
+                                                            </div>
+                                                            {std.full_name}
+                                                        </button>
+                                                    );
+                                                })
+                                            )}
                                         </div>
-
-                                        <h3 className="text-xl font-medium text-white">{plan.topic}</h3>
-
-                                        <div className="bg-neutral-900/50 border border-neutral-800 rounded-lg p-4">
-                                            <h4 className="text-[10px] uppercase tracking-widest text-neutral-500 mb-2">Learning Outcomes</h4>
-                                            <p className="text-sm text-neutral-300 leading-relaxed whitespace-pre-line">{plan.learning_outcomes}</p>
-                                        </div>
-
-                                        {plan.e_learning_assets && (
-                                            <div className="text-xs flex flex-col sm:flex-row sm:items-center gap-2 text-neutral-400 bg-neutral-900 px-3 py-2 rounded-lg border border-neutral-800 w-fit">
-                                                <span className="font-semibold text-neutral-500 uppercase tracking-wider text-[10px]">Assets:</span>
-                                                <a href={plan.e_learning_assets} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline truncate max-w-xs block font-mono">
-                                                    {plan.e_learning_assets}
-                                                </a>
-                                            </div>
-                                        )}
-
-                                        {plan.hm_feedback && (
-                                            <div className={`mt-4 p-3 rounded-lg text-sm border ${plan.status === 'Needs Revision'
-                                                    ? 'bg-rose-950/20 border-rose-900/30'
-                                                    : 'bg-emerald-950/10 border-emerald-900/20'
-                                                }`}>
-                                                <strong className={`${plan.status === 'Needs Revision' ? 'text-rose-400' : 'text-emerald-500'} text-[10px] uppercase tracking-wider block mb-1`}>
-                                                    Head Master Remarks:
-                                                </strong>
-                                                <span className="text-neutral-300">{plan.hm_feedback}</span>
-                                            </div>
-                                        )}
-
-                                        {plan.hm_feedback && (
-                                            <div className="mt-4 p-3 bg-rose-950/20 border border-rose-900/30 rounded-lg text-sm">
-                                                <strong className="text-rose-400 text-[10px] uppercase tracking-wider block mb-1">Head Master Feedback:</strong>
-                                                <span className="text-rose-200">{plan.hm_feedback}</span>
-                                            </div>
-                                        )}
                                     </div>
 
-                                    {/* Right Actions - Unlocked for Draft, Submitted, and Needs Revision */}
-                                    <div className="flex flex-row md:flex-col gap-2 w-full md:w-48 shrink-0">
-                                        {plan.status !== 'Approved' ? (
-                                            <>
-                                                <div className="flex gap-2 w-full">
-                                                    <button onClick={() => openModalForEdit(plan)} className="flex-1 text-xs bg-neutral-900 border border-neutral-700 hover:bg-neutral-800 text-white px-4 py-2.5 rounded-lg transition-colors flex items-center justify-center gap-2">
-                                                        <FiEdit3 /> Edit
-                                                    </button>
-                                                    <button onClick={() => handleDeletePlan(plan.id)} title="Delete Plan" className="text-xs bg-rose-950/30 border border-rose-900/50 hover:bg-rose-900/50 text-rose-400 px-3 py-2.5 rounded-lg transition-colors flex items-center justify-center">
-                                                        <FiTrash2 className="w-4 h-4" />
-                                                    </button>
-                                                </div>
+                                    {renderField("Detailed Reflection Notes", activeReflections.reflection_notes, (v) => setActiveReflections({...activeReflections, reflection_notes: v}), true, true)}
+                                    
+                                    <div className="pt-6">
+                                        <button onClick={handleSaveReflection} disabled={isSaving} className="w-full bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-4 rounded-xl font-semibold flex justify-center items-center gap-2 transition-colors">
+                                            {isSaving ? 'Processing...' : 'Mark Lesson as Completed'}
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="space-y-8">
+                                    {/* Official Outcomes ReadOnly */}
+                                    <div className="bg-sky-500/5 border border-sky-500/20 rounded-xl p-4">
+                                        <label className="text-xs font-semibold text-sky-400 uppercase tracking-wider block mb-2">Official Syllabus Outcomes</label>
+                                        <p className="text-sm text-neutral-200 whitespace-pre-wrap leading-relaxed">• {getOfficialOutcomes()}</p>
+                                    </div>
 
-                                                {/* Only show "Submit to HM" if it's not already submitted */}
-                                                {plan.status !== 'Submitted' ? (
-                                                    <button onClick={() => handleSubmitToHM(plan.id)} className="w-full text-xs bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2.5 rounded-lg transition-colors flex items-center justify-center gap-2 shadow-lg shadow-cyan-900/20">
-                                                        <FiUploadCloud /> Submit to HM
+                                    {/* Custom Outcomes */}
+                                    {renderField("Custom Teacher Outcomes (Optional)", activePlan.custom_learning_outcomes, (v) => setActivePlan({...activePlan, custom_learning_outcomes: v}))}
+
+                                    {!activePlan.id && !activeResources.methodology ? (
+                                        <div className="border border-dashed border-indigo-500/30 rounded-2xl p-12 flex flex-col items-center justify-center text-center bg-indigo-500/5 mt-8">
+                                            <div className="w-16 h-16 bg-indigo-500/10 rounded-full flex items-center justify-center mb-6 shadow-[0_0_30px_rgba(99,102,241,0.2)]">
+                                                <FiCpu className="text-indigo-400 w-8 h-8" />
+                                            </div>
+                                            <h3 className="text-xl font-bold text-white mb-3">Generate Pedagogical Plan</h3>
+                                            <p className="text-sm text-indigo-200 max-w-md mx-auto mb-8">Let Groq AI instantly map methodologies, activities, and assessments strictly aligned to the official syllabus outcomes.</p>
+                                            <button onClick={generateAIPlan} disabled={isGeneratingAI} className="bg-indigo-600 hover:bg-indigo-500 text-white px-8 py-3 rounded-xl font-semibold flex items-center gap-2 shadow-[0_0_20px_rgba(79,70,229,0.4)] transition-all disabled:opacity-50">
+                                                {isGeneratingAI ? <span className="animate-pulse">Synthesizing...</span> : <>Synthesize with AI</>}
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <div>
+                                                <h4 className="text-xs font-bold text-sky-400 uppercase tracking-widest mb-4 mt-8">1. Methodology & Resources</h4>
+                                                <div className="space-y-4">
+                                                    {renderField("Teaching Methodology", activeResources.methodology, (v) => setActiveResources({...activeResources, methodology: v}))}
+                                                    {renderField("Teaching Resources", activeResources.teaching_resources, (v) => setActiveResources({...activeResources, teaching_resources: v}))}
+                                                    {renderField("Teacher Preparation", activeResources.teacher_preparation, (v) => setActiveResources({...activeResources, teacher_preparation: v}))}
+                                                </div>
+                                            </div>
+
+                                            <div>
+                                                <h4 className="text-xs font-bold text-sky-400 uppercase tracking-widest mb-4">2. Class Execution</h4>
+                                                <div className="space-y-4">
+                                                    {renderField("Intro Activity (Hook)", activeResources.introduction_activity, (v) => setActiveResources({...activeResources, introduction_activity: v}))}
+                                                    {renderField("Teacher Activity", activeResources.teacher_activity, (v) => setActiveResources({...activeResources, teacher_activity: v}))}
+                                                    {renderField("Student Activity", activeResources.student_activity, (v) => setActiveResources({...activeResources, student_activity: v}))}
+                                                </div>
+                                            </div>
+
+                                            <div>
+                                                <h4 className="text-xs font-bold text-sky-400 uppercase tracking-widest mb-4">3. Assessment & Differentiation</h4>
+                                                <div className="space-y-4">
+                                                    {renderField("Critical Thinking", activeAssessments.critical_thinking_questions, (v) => setActiveAssessments({...activeAssessments, critical_thinking_questions: v}))}
+                                                    {renderField("Assessment Strategy", activeAssessments.assessment_strategy, (v) => setActiveAssessments({...activeAssessments, assessment_strategy: v}))}
+                                                    {renderField("Exit Ticket", activeAssessments.exit_ticket, (v) => setActiveAssessments({...activeAssessments, exit_ticket: v}))}
+                                                    {renderField("Differentiated Instruction", activeAssessments.differentiated_instruction, (v) => setActiveAssessments({...activeAssessments, differentiated_instruction: v}))}
+                                                    {renderField("Homework / Extension", activeHomework.homework_text, (v) => setActiveHomework({...activeHomework, homework_text: v}))}
+                                                </div>
+                                            </div>
+                                        </>
+                                    )}
+
+                                    <div className="pt-6 border-t border-neutral-800 flex gap-4 mt-8">
+                                        {!['Completed', 'Reflection Added'].includes(activePlan.status) && (
+                                            <>
+                                                <button onClick={() => handleSave()} disabled={isSaving} className="flex-1 bg-neutral-800 hover:bg-neutral-700 text-white py-3 rounded-xl font-medium transition-colors">
+                                                    Save
+                                                </button>
+                                                {activePlan.status !== 'Submitted' && activePlan.status !== 'Approved' && (
+                                                    <button 
+                                                        onClick={() => handleSave('Submitted')} 
+                                                        disabled={isSaving} 
+                                                        className={`flex-1 text-white py-3 rounded-xl font-semibold transition-colors ${activePlan.status === 'Rejected' ? 'bg-rose-600 hover:bg-rose-500' : 'bg-indigo-600 hover:bg-indigo-500'}`}
+                                                    >
+                                                        {activePlan.status === 'Rejected' ? 'Re-Submit to HOD' : 'Submit to HOD'}
                                                     </button>
-                                                ) : (
-                                                    <div className="text-blue-400 text-xs text-center p-3 bg-blue-950/10 rounded-lg border border-blue-900/20 w-full flex items-center justify-center gap-2">
-                                                        <FiClock /> Awaiting HM Review
-                                                    </div>
                                                 )}
                                             </>
-                                        ) : (
-                                            <div className="text-emerald-500 flex flex-col items-center justify-center p-4 bg-emerald-950/10 rounded-lg border border-emerald-900/20 w-full h-full min-h-[100px]">
-                                                <FiCheckCircle className="w-8 h-8 mb-2" />
-                                                <span className="text-xs font-medium text-center">Approved &<br />Locked</span>
-                                            </div>
+                                        )}
+                                        {['Approved', 'Completed', 'Reflection Added', 'Submitted', 'Scheduled', 'In Progress'].includes(activePlan.status) && activePlan.id && (
+                                            <button onClick={() => setIsReflectionMode(true)} className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-3 rounded-xl font-semibold flex justify-center items-center gap-2 transition-colors">
+                                                <FiEdit3 /> Add Class Reflection
+                                            </button>
                                         )}
                                     </div>
-
                                 </div>
-                            </motion.div>
-                        );
-                    })
+                            )}
+                        </div>
+                    </motion.div>
                 )}
             </div>
-
         </div>
     );
 };

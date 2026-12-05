@@ -11,30 +11,38 @@ const MyAttendance = () => {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    fetchTeacherLeaves();
+    if (currentUser?.id) {
+        fetchTeacherLeaves();
+    }
   }, [currentUser, currentDate]);
 
   const fetchTeacherLeaves = async () => {
     setIsLoading(true);
     
-    // Calculate the start and end of the currently viewed month
     const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
-    const startDate = new Date(year, month, 1).toISOString().split('T')[0];
-    const endDate = new Date(year, month + 1, 0).toISOString().split('T')[0];
+    const month = currentDate.getMonth() + 1; // 1-12
+    const daysInMonth = new Date(year, month, 0).getDate();
 
-    // Fetch leaves for this teacher within the current month
-    const { data } = await supabase
+    // STRICT LOCAL DATE STRINGS: Prevents UTC timezone shifts (e.g., 5.5 hour IST shift)
+    const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
+    const endDate = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+
+    const { data, error } = await supabase
       .from('teacher_leaves')
       .select('*')
       .eq('teacher_id', currentUser.id)
       .gte('leave_date', startDate)
       .lte('leave_date', endDate);
 
+    if (error) {
+        console.error("Error fetching leaves:", error);
+    }
+
     const leaveMap = {};
     if (data) {
       data.forEach(leave => {
-        leaveMap[leave.leave_date] = leave;
+        // Maps exactly to "YYYY-MM-DD"
+        leaveMap[leave.leave_date] = leave; 
       });
     }
     setLeaves(leaveMap);
@@ -51,7 +59,7 @@ const MyAttendance = () => {
 
   const renderCalendar = () => {
     const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
+    const month = currentDate.getMonth(); // 0-11 for Date object math
     
     const firstDay = new Date(year, month, 1).getDay(); // 0 = Sun, 1 = Mon...
     const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -59,6 +67,10 @@ const MyAttendance = () => {
     const blanks = Array.from({ length: firstDay }, (_, i) => i);
     const days = Array.from({ length: daysInMonth }, (_, i) => i + 1);
     const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+    // Generate strict local string for "Today"
+    const todayObj = new Date();
+    const todayStr = `${todayObj.getFullYear()}-${String(todayObj.getMonth() + 1).padStart(2, '0')}-${String(todayObj.getDate()).padStart(2, '0')}`;
 
     return (
       <div className="bg-[#0a0a0a] border border-neutral-800 rounded-2xl overflow-hidden shadow-2xl p-6">
@@ -79,21 +91,22 @@ const MyAttendance = () => {
             const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
             const leaveData = leaves[dateStr];
             
-            const isToday = new Date().toISOString().split('T')[0] === dateStr;
+            const isToday = todayStr === dateStr;
             let bgColor = 'bg-neutral-900/30 border-neutral-800/50 hover:bg-neutral-800/50';
             let textColor = 'text-neutral-300';
             let statusText = '';
             let ringColor = isToday ? 'ring-1 ring-blue-500' : '';
 
             if (leaveData) {
-              if (leaveData.leave_type === 'Full Day') {
-                bgColor = 'bg-rose-500/10 border-rose-500/30';
-                textColor = 'text-rose-400';
-                statusText = 'Full Day Leave';
-              } else {
+              if (leaveData.leave_type === 'Half Day') {
                 bgColor = 'bg-amber-500/10 border-amber-500/30';
                 textColor = 'text-amber-400';
                 statusText = 'Half Day Leave';
+              } else {
+                // Defaults to Full Day marking in Red
+                bgColor = 'bg-rose-500/10 border-rose-500/30';
+                textColor = 'text-rose-400';
+                statusText = 'Full Day Leave';
               }
             }
 
@@ -103,10 +116,18 @@ const MyAttendance = () => {
                 
                 {leaveData && (
                   <div className="mt-auto">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider mb-1 truncate">{statusText}</div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider mb-1 truncate flex items-center justify-between">
+                        {statusText}
+                        {/* Display approval status if available */}
+                        {leaveData.status && (
+                            <span className={`text-[8px] px-1 rounded border ${leaveData.status === 'Approved' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' : leaveData.status === 'Rejected' ? 'bg-rose-500/20 text-rose-400 border-rose-500/30' : 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30'}`}>
+                                {leaveData.status.charAt(0)}
+                            </span>
+                        )}
+                    </div>
                     <div className="text-[9px] text-neutral-500 truncate">{leaveData.reason}</div>
                     
-                    {/* Hover Tooltip for Reason */}
+                    {/* Hover Tooltip for Full Reason */}
                     <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-48 bg-neutral-900 text-neutral-200 text-xs p-2 rounded-lg border border-neutral-700 opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity z-10 shadow-xl">
                       <span className="font-semibold text-white block mb-1">Reason:</span>
                       {leaveData.reason}
