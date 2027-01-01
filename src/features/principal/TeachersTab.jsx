@@ -10,7 +10,7 @@ import {
 } from 'react-icons/fi';
 
 // --- EXPLY AI CONFIGURATION ---
-const GROQ_API_KEY = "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";
+const GROQ_API_KEY = process.env.REACT_APP_GROQ_API_KEY;
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
 const generateTeacherDiagnostic = async (teacherName, metrics) => {
